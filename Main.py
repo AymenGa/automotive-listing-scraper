@@ -58,10 +58,52 @@ states = {
     "Wyoming": "82001"
 }
 
+def get_car_details(driver, car_url):
+    try:
+        driver.get(car_url)
+        time.sleep(2)
+        soup = BeautifulSoup(driver.page_source, 'html.parser')
+
+        exterior_color = 'N/A'
+        interior_color = 'N/A'
+        carfax = 'N/A'
+
+        # ── Colors ──
+        features_section = soup.find('section', id='features-and-specs')
+        if features_section:
+            entries = features_section.find_all('li', {'data-qa': 'basics-entry'})
+            for entry in entries:
+                text = entry.text.strip()
+                if 'exterior color' in text.lower():
+                    exterior_color = text.lower().replace('exterior color', '').strip().title()
+                elif 'interior color' in text.lower():
+                    interior_color = text.lower().replace('interior color', '').strip().title()
+
+        # ── Carfax ──
+        history_section = soup.find('section', id='vehicle_history_report')
+        if history_section:
+            spans = history_section.find_all('span')
+            items = [s.text.strip() for s in spans
+                     if s.text.strip()
+                     and 'autocheck' not in s.text.lower()
+                     and 'get the' not in s.text.lower()]
+            if items:
+                carfax = ' | '.join(items)
+        else:
+            carfax = 'Not available'
+
+        return exterior_color, interior_color, carfax
+
+    except Exception as e:
+        print(f"  Error: {e}")
+        return 'N/A', 'N/A', 'N/A'
+
+
 driver = uc.Chrome()
 all_data = []
 
-for state, zipcode in states.items():
+# ── STEP 1: Scrape all listing cards ──
+for state, zipcode in list(states.items())[:1]:
     print(f"\nScraping {state}...")
     state_listings = []
     page = 1
@@ -102,16 +144,12 @@ for state, zipcode in states.items():
                     location = span.text.strip()
                     location = re.sub(r'\s*\(\d+[\d,]*\s*mi\)', '', location).strip()
 
-            # Color from image alt
-            img_tag = card.find('img')
-            color = 'N/A'
-            if img_tag and img_tag.get('alt'):
-                alt = img_tag['alt']
-                match = re.match(r'^(.*?)\s+\d{4}', alt)
-                if match:
-                    color = match.group(1).strip()
+            # Car URL for step 2
+            url_tag = card.find('a', {'data-card-link': ''})
+            car_url =  url_tag['href'] if url_tag else 'N/A'
+            print(f"  URL: {car_url}")
 
-            state_listings.append([state, year, make, model, mileage, location, color])
+            state_listings.append([state, year, make, model, mileage, location, car_url])
 
         print(f"  Page {page}: {len(state_listings)}/50 listings collected")
         page += 1
@@ -123,8 +161,28 @@ for state, zipcode in states.items():
     all_data.extend(state_listings)
     print(f"  ✅ {state} done! {len(state_listings)} listings")
 
+print(f"\n✅ Step 1 complete! Total: {len(all_data)} listings")
+
+# ── STEP 2: Visit each car page for color + carfax ──
+print("\nStarting Step 2: extracting color and carfax...")
+
+final_data = []
+for i, row in enumerate(all_data):
+    state, year, make, model, mileage, location, car_url = row
+    print(f"  [{i+1}/{len(all_data)}] {year} {make} {model}...")
+
+    if car_url != 'N/A':
+        exterior_color, interior_color, carfax = get_car_details(driver, car_url)
+    else:
+        exterior_color, interior_color, carfax = 'N/A', 'N/A', 'N/A'
+
+    final_data.append([state, year, make, model, mileage, location, exterior_color, interior_color, carfax])
+
 driver.quit()
 
-df = pd.DataFrame(all_data, columns=['State', 'Year', 'Make', 'Model', 'Mileage', 'Location', 'Color'])
-print(f"\nTotal listings: {len(df)}")
-print(df.head(50))
+# ── STEP 3: Export to Excel ──
+df = pd.DataFrame(final_data, columns=['State', 'Year', 'Make', 'Model', 'Mileage', 'Location', 'Exterior Color', 'Interior Color', 'Carfax'])
+df.to_excel('cars_data.xlsx', index=False)
+
+print(f"\n✅ Done! {len(df)} listings saved to cars_data.xlsx")
+print(df.head(10))
